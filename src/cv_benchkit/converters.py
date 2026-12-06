@@ -318,12 +318,45 @@ def cxcywh_to_xyxy(boxes: NDArray[np.floating[Any]]) -> NDArray[np.floating[Any]
     Returns
     -------
     ndarray, shape ``(N, 4)``
-        Each row is ``[x_min, y_min, x_max, y_max]``.
+        Each row is ``[x_min, y_min, x_max, y_max]``, where
+        ``x_min = center_x - width / 2``, ``y_min = center_y - height / 2``,
+        ``x_max = center_x + width / 2`` and ``y_max = center_y + height / 2``.
 
     Raises
     ------
     ValueError
         If any box has negative width or height.
+
+    Notes
+    -----
+    Input is cast to ``float64``, so the output is always ``float64``. A 1D
+    input of shape ``(4,)`` is treated as a single box and returned with shape
+    ``(1, 4)``. An empty ``(0, 4)`` input returns an empty ``(0, 4)`` array.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> boxes = np.array([[50, 60, 40, 80], [0, 0, 10, 20]])
+    >>> cxcywh_to_xyxy(boxes)
+    array([[ 30.,  20.,  70., 100.],
+           [ -5., -10.,   5.,  10.]])
+
+    A single 1D box is returned as a ``(1, 4)`` array:
+
+    >>> cxcywh_to_xyxy(np.array([50, 60, 40, 80])).shape
+    (1, 4)
+
+    An empty input returns an empty ``(0, 4)`` array:
+
+    >>> cxcywh_to_xyxy(np.empty((0, 4))).shape
+    (0, 4)
+
+    A negative width or height raises ``ValueError``:
+
+    >>> cxcywh_to_xyxy(np.array([[50, 60, -1, 80]]))
+    Traceback (most recent call last):
+        ...
+    ValueError: Box width and height must be non-negative
     """
     boxes = np.asarray(boxes, dtype=np.float64)
     if boxes.ndim == 1:
