@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 from pydantic import ValidationError
 
 from cv_benchkit.converters import (
@@ -98,6 +100,27 @@ class TestBBoxConversions:
         assert cxcywh_to_xyxy(empty).shape == (0, 4)
         assert xyxy_to_normalized(empty, 100, 100).shape == (0, 4)
         assert normalized_to_xyxy(empty, 100, 100).shape == (0, 4)
+
+    @pytest.mark.parametrize(
+        "convert",
+        [
+            xyxy_to_xywh,
+            xywh_to_xyxy,
+            xyxy_to_cxcywh,
+            cxcywh_to_xyxy,
+            partial(xyxy_to_normalized, img_w=100, img_h=100),
+            partial(normalized_to_xyxy, img_w=100, img_h=100),
+        ],
+        ids=["xyxy-xywh", "xywh-xyxy", "xyxy-cxcywh", "cxcywh-xyxy", "normalize", "denormalize"],
+    )
+    @pytest.mark.parametrize("shape", [(), (2, 5), (2, 4, 4), (0, 5)])
+    def test_rejects_malformed_box_arrays(
+        self,
+        convert: Callable[[NDArray[np.float64]], NDArray[np.floating]],
+        shape: tuple[int, ...],
+    ) -> None:
+        with pytest.raises(ValueError, match=r"shape \(4,\) or \(N, 4\)"):
+            convert(np.zeros(shape))
 
     def test_invalid_dimensions(self) -> None:
         with pytest.raises(ValueError):
