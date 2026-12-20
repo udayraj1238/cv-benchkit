@@ -1,4 +1,4 @@
-"""Tests for LabelMe JSON to COCO conversion."""
+"""Tests for conversion between LabelMe JSON and COCO."""
 
 import json
 from pathlib import Path
@@ -6,7 +6,76 @@ from typing import Any
 
 import pytest
 
-from cv_benchkit import COCODataset, labelme_to_coco
+from cv_benchkit import COCODataset, coco_to_labelme, labelme_to_coco
+from cv_benchkit.converters import COCOAnnotation, COCOCategory, COCOImage
+
+
+@pytest.fixture
+def export_dataset() -> COCODataset:
+    return COCODataset(
+        images=[
+            COCOImage(id=17, file_name="a/view.jpg", width=640, height=480),
+            COCOImage(id=3, file_name="empty.png", width=320, height=240),
+        ],
+        categories=[COCOCategory(id=9, name="café"), COCOCategory(id=4, name="bird")],
+        annotations=[
+            COCOAnnotation(id=1, image_id=17, category_id=9, bbox=[1.5, 2, 3, 4], area=12),
+            COCOAnnotation(id=2, image_id=17, category_id=4, bbox=[5, 7, 2, 3], area=6),
+        ],
+    )
+
+
+def test_export_schema_and_round_trip(export_dataset: COCODataset, tmp_path: Path) -> None:
+    directory = tmp_path / "nested" / "labels"
+    paths = coco_to_labelme(export_dataset, str(directory))
+    assert paths == [directory / "view.json", directory / "empty.json"]
+    document, empty = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    assert empty == {
+        "version": "5.0.1",
+        "flags": {},
+        "shapes": [],
+        "imagePath": "empty.png",
+        "imageData": None,
+        "imageHeight": 240,
+        "imageWidth": 320,
+    }
+    assert document["imagePath"] == "a/view.jpg"
+    assert document["shapes"][0] == {
+        "label": "café",
+        "points": [[1.5, 2], [4.5, 6]],
+        "group_id": None,
+        "shape_type": "rectangle",
+        "flags": {},
+    }
+    restored = labelme_to_coco(directory)
+    names = {cat.id: cat.name for cat in restored.categories}
+    images = {img.id: img.file_name for img in restored.images}
+    assert [(images[a.image_id], names[a.category_id], a.bbox) for a in restored.annotations] == [
+        ("a/view.jpg", "café", [1.5, 2, 3, 4]),
+        ("a/view.jpg", "bird", [5, 7, 2, 3]),
+    ]
+    assert sorted(images.values()) == ["a/view.jpg", "empty.png"]
+
+
+def test_export_version_and_file_guard(export_dataset: COCODataset, tmp_path: Path) -> None:
+    path = coco_to_labelme(export_dataset, tmp_path, version="5.4.0")[0]
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == "5.4.0"
+    with pytest.raises(NotADirectoryError):
+        coco_to_labelme(export_dataset, path)
+
+
+def test_export_rejects_unknown_category(export_dataset: COCODataset, tmp_path: Path) -> None:
+    export_dataset.annotations[-1].category_id = 99
+    with pytest.raises(ValueError, match="category_id 99"):
+        coco_to_labelme(export_dataset, tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+def test_export_rejects_duplicate_stems(export_dataset: COCODataset, tmp_path: Path) -> None:
+    export_dataset.images[-1].file_name = "b/view.png"
+    with pytest.raises(ValueError, match="collide"):
+        coco_to_labelme(export_dataset, tmp_path)
+    assert not list(tmp_path.iterdir())
 
 
 def _write_labelme(

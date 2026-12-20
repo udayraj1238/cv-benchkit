@@ -12,6 +12,7 @@ Supported dataset schemas
 - COCO JSON
 - YOLO txt (one ``.txt`` per image)
 - Pascal VOC XML
+- LabelMe JSON
 """
 
 from __future__ import annotations
@@ -971,6 +972,81 @@ def labelme_to_coco(
             annotation_id += 1
 
     return COCODataset(images=images, annotations=annotations, categories=coco_categories)
+
+
+def coco_to_labelme(
+    coco: COCODataset,
+    output_dir: Path | str,
+    *,
+    version: str = "5.0.1",
+) -> list[Path]:
+    """Write one LabelMe rectangle annotation file per COCO image.
+
+    Parameters
+    ----------
+    coco : COCODataset
+        Dataset with absolute pixel boxes in xywh format.
+    output_dir : Path or str
+        Destination directory, created if missing.
+    version : str, optional
+        LabelMe version recorded in each document.
+
+    Returns
+    -------
+    list[Path]
+        JSON paths in input image order, including images without annotations.
+
+    Raises
+    ------
+    NotADirectoryError
+        If the destination exists and is not a directory.
+    ValueError
+        If image stems collide or an annotation references an unknown category.
+
+    Examples
+    --------
+    >>> from tempfile import TemporaryDirectory
+    >>> with TemporaryDirectory() as directory:
+    ...     coco_to_labelme(COCODataset(images=[], annotations=[], categories=[]), directory)
+    []
+    """
+    output_dir = Path(output_dir)
+    if output_dir.exists() and not output_dir.is_dir():
+        raise NotADirectoryError(output_dir)
+
+    paths = [output_dir / (Path(image.file_name).stem + ".json") for image in coco.images]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Image filenames collide after conversion to LabelMe JSON paths")
+
+    names = {category.id: category.name for category in coco.categories}
+    shapes: dict[int, list[dict[str, Any]]] = {}
+    for ann in coco.annotations:
+        if ann.category_id not in names:
+            raise ValueError(f"Unknown category_id {ann.category_id} in annotation {ann.id}")
+        x, y, w, h = ann.bbox
+        shapes.setdefault(ann.image_id, []).append(
+            {
+                "label": names[ann.category_id],
+                "points": [[x, y], [x + w, y + h]],
+                "group_id": None,
+                "shape_type": "rectangle",
+                "flags": {},
+            }
+        )
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for image, path in zip(coco.images, paths, strict=True):
+        document: dict[str, Any] = {
+            "version": version,
+            "flags": {},
+            "shapes": shapes.get(image.id, []),
+            "imagePath": image.file_name,
+            "imageData": None,
+            "imageHeight": image.height,
+            "imageWidth": image.width,
+        }
+        path.write_text(json.dumps(document, indent=2, ensure_ascii=False), encoding="utf-8")
+    return paths
 
 
 def coco_to_voc(
