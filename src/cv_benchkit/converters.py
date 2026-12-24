@@ -7,6 +7,9 @@ Supported bbox formats
 - **cxcywh**: ``[center_x, center_y, width, height]``
 - **normalized / YOLO**: ``[cx, cy, w, h]`` in ``[0, 1]`` relative to image size
 
+Coordinate converters take a single box of shape ``(4,)`` or a batch of
+shape ``(N, 4)``. Other shapes raise ``ValueError``.
+
 Supported dataset schemas
 -------------------------
 - COCO JSON
@@ -132,6 +135,17 @@ class COCODataset(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _as_box_matrix(boxes: NDArray[np.floating[Any]]) -> NDArray[np.float64]:
+    """Coerce one box or a batch of boxes to an array of shape ``(N, 4)``."""
+    array = np.asarray(boxes, dtype=np.float64)
+    if array.shape == (4,):
+        return array.reshape(1, 4)
+    if array.ndim != 2 or array.shape[1] != 4:
+        msg = f"Boxes must have shape (4,) or (N, 4), got {array.shape}"
+        raise ValueError(msg)
+    return array
+
+
 def xyxy_to_xywh(
     boxes: NDArray[np.floating[Any]],
     sanitize: bool = False,
@@ -191,9 +205,7 @@ def xyxy_to_xywh(
     >>> xyxy_to_xywh(inverted, sanitize=True)
     array([[10., 20., 40., 60.]])
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _as_box_matrix(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
 
@@ -238,9 +250,7 @@ def xywh_to_xyxy(boxes: NDArray[np.floating[Any]]) -> NDArray[np.floating[Any]]:
     ValueError
         If any box has negative width or height.
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _as_box_matrix(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     if np.any(boxes[:, 2] < 0) or np.any(boxes[:, 3] < 0):
@@ -278,9 +288,7 @@ def xyxy_to_cxcywh(
     ValueError
         If ``sanitize=False`` and any box has ``x_max < x_min`` or ``y_max < y_min``.
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _as_box_matrix(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
 
@@ -358,9 +366,7 @@ def cxcywh_to_xyxy(boxes: NDArray[np.floating[Any]]) -> NDArray[np.floating[Any]
         ...
     ValueError: Box width and height must be non-negative
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _as_box_matrix(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     if np.any(boxes[:, 2] < 0) or np.any(boxes[:, 3] < 0):
@@ -400,9 +406,7 @@ def xyxy_to_normalized(
     if img_w <= 0 or img_h <= 0:
         msg = f"img_w and img_h must be positive integers, got img_w={img_w}, img_h={img_h}"
         raise ValueError(msg)
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _as_box_matrix(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     cxcywh = xyxy_to_cxcywh(boxes)
@@ -437,9 +441,7 @@ def normalized_to_xyxy(
     if img_w <= 0 or img_h <= 0:
         msg = f"img_w and img_h must be positive integers, got img_w={img_w}, img_h={img_h}"
         raise ValueError(msg)
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _as_box_matrix(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     denorm = boxes.copy()
