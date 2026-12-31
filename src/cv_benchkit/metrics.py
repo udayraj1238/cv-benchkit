@@ -5,6 +5,7 @@ All functions are vectorized with NumPy for efficient batch processing.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -816,3 +817,242 @@ def compute_average_precision(
 
     changed = np.where(mrec[1:] != mrec[:-1])[0]
     return float(np.sum((mrec[changed + 1] - mrec[changed]) * mpre[changed + 1]))
+
+
+def _normalize_iou_thresholds(
+    iou_thresholds: float | Sequence[float],
+) -> list[float]:
+    """Normalize the IoU threshold(s) to a non-empty list in ``(0.0, 1.0]``.
+
+    A scalar float becomes a one-element list; a sequence is used as-is.
+    """
+    try:
+        arr = np.asarray(iou_thresholds, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError("iou_thresholds must be a float or a sequence of floats") from None
+    if arr.ndim > 1:
+        raise ValueError("iou_thresholds must be a float or a 1D sequence of floats")
+    thresholds = [float(t) for t in arr.reshape(-1)]
+    if not thresholds:
+        raise ValueError("iou_thresholds must not be empty")
+    for threshold in thresholds:
+        if not 0.0 < threshold <= 1.0:
+            raise ValueError(f"iou_thresholds must be in (0.0, 1.0], got {threshold}")
+    return thresholds
+
+
+def _normalize_labels(
+    labels: NDArray[np.integer[Any]], num_classes: int, name: str
+) -> NDArray[np.int64]:
+    """Coerce labels to a 1D int64 array and validate the class range."""
+    arr = np.asarray(labels, dtype=np.int64)
+    if arr.ndim != 1:
+        raise ValueError(f"{name} must be a 1D array")
+    if arr.size > 0 and (np.any(arr < 0) or np.any(arr >= num_classes)):
+        raise ValueError(f"{name} class labels must be in range [0, {num_classes - 1}]")
+    return arr
+
+
+def _normalize_scores(scores: NDArray[np.floating[Any]]) -> NDArray[np.float64]:
+    """Coerce scores to a 1D float64 array and require finite values."""
+    arr = np.asarray(scores, dtype=np.float64)
+    if arr.ndim != 1:
+        raise ValueError("pred_scores must be a 1D array")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("pred_scores must be finite (no NaN or Inf)")
+    return arr
+
+
+def compute_map(
+    gt_boxes: Sequence[NDArray[np.floating[Any]]],
+    gt_labels: Sequence[NDArray[np.integer[Any]]],
+    pred_boxes: Sequence[NDArray[np.floating[Any]]],
+    pred_labels: Sequence[NDArray[np.integer[Any]]],
+    pred_scores: Sequence[NDArray[np.floating[Any]]],
+    num_classes: int,
+    iou_thresholds: float | Sequence[float] = 0.5,
+    method: str = "all_points",
+) -> dict[str, Any]:
+    """Compute multi-class Mean Average Precision (mAP) for object detection.
+
+    For each IoU threshold, predictions are matched to ground-truth boxes
+    per image and per class, in descending confidence order: each prediction
+    takes the unmatched ground-truth box of the same class with the highest
+    IoU (at least the threshold), so at most one true positive is assigned
+    per ground-truth box and duplicate detections become false positives.
+    Per-class scores, matches and ground-truth counts are aggregated across
+    all images, then the precision-recall curve and AP follow from
+    :func:`compute_precision_recall_curve` and
+    :func:`compute_average_precision`.
+
+    Parameters
+    ----------
+    gt_boxes : sequence of ndarray, each shape ``(M_i, 4)``
+        Ground-truth boxes per image in ``[x1, y1, x2, y2]`` format.
+    gt_labels : sequence of ndarray, each shape ``(M_i,)``
+        Ground-truth class labels per image (0-indexed).
+    pred_boxes : sequence of ndarray, each shape ``(N_i, 4)``
+        Predicted boxes per image in ``[x1, y1, x2, y2]`` format.
+    pred_labels : sequence of ndarray, each shape ``(N_i,)``
+        Predicted class labels per image (0-indexed).
+    pred_scores : sequence of ndarray, each shape ``(N_i,)``
+        Predicted confidence scores per image. Must be finite.
+    num_classes : int
+        Number of object classes (not counting background). Must be positive.
+    iou_thresholds : float or sequence of float, default 0.5
+        IoU threshold(s) for a match to count as a true positive. A scalar
+        is treated as a one-element list; each value must be in ``(0.0, 1.0]``.
+        The COCO range is ``[0.50, 0.55, ..., 0.95]``.
+    method : {"all_points", "interp_11"}, default="all_points"
+        Interpolation method passed to :func:`compute_average_precision`.
+
+    Returns
+    -------
+    dict
+        ``{"map": float, "per_class_ap": dict[int, float], "iou_thresholds":
+        list[float]}``. ``per_class_ap`` maps each class present in the
+        ground truth (``0 <= cls_id < num_classes``) to its AP, averaged
+        across ``iou_thresholds`` when several are given. ``"map"`` is the
+        macro average across those classes. Classes with no ground-truth
+        instances are omitted; with no ground truth at all the result is
+        ``{"map": 0.0, "per_class_ap": {}, ...}``.
+
+    Raises
+    ------
+    ValueError
+        If the five per-image sequences have different lengths, a box,
+        label or score array has an invalid shape, a coordinate or score is
+        non-finite, a class label is outside ``[0, num_classes - 1]``,
+        ``num_classes <= 0``, ``iou_thresholds`` is empty, a threshold is
+        outside ``(0.0, 1.0]``, or ``method`` is unsupported.
+
+    Examples
+    --------
+    One image, one perfect detection:
+
+    >>> import numpy as np
+    >>> result = compute_map(
+    ...     [np.array([[0.0, 0.0, 10.0, 10.0]])],
+    ...     [np.array([0])],
+    ...     [np.array([[0.0, 0.0, 10.0, 10.0]])],
+    ...     [np.array([0])],
+    ...     [np.array([0.9])],
+    ...     num_classes=1,
+    ... )
+    >>> result
+    {'map': 1.0, 'per_class_ap': {0: 1.0}, 'iou_thresholds': [0.5]}
+    """
+    if num_classes <= 0:
+        raise ValueError(f"num_classes must be a positive integer, got {num_classes}")
+    if method not in ("all_points", "interp_11"):
+        raise ValueError(f"Unsupported AP method '{method}'. Expected 'all_points' or 'interp_11'.")
+    thresholds = _normalize_iou_thresholds(iou_thresholds)
+
+    for name, seq in (
+        ("gt_boxes", gt_boxes),
+        ("gt_labels", gt_labels),
+        ("pred_boxes", pred_boxes),
+        ("pred_labels", pred_labels),
+        ("pred_scores", pred_scores),
+    ):
+        if isinstance(seq, np.ndarray) and seq.ndim != 1:
+            raise ValueError(f"{name} must be a sequence of per-image arrays")
+
+    try:
+        gt_boxes_list = list(gt_boxes)
+        gt_labels_list = list(gt_labels)
+        pred_boxes_list = list(pred_boxes)
+        pred_labels_list = list(pred_labels)
+        pred_scores_list = list(pred_scores)
+    except TypeError:
+        raise ValueError(
+            "gt_boxes, gt_labels, pred_boxes, pred_labels and pred_scores "
+            "must be sequences of per-image arrays"
+        ) from None
+    n_images = len(gt_boxes_list)
+    if (
+        len(gt_labels_list) != n_images
+        or len(pred_boxes_list) != n_images
+        or len(pred_labels_list) != n_images
+        or len(pred_scores_list) != n_images
+    ):
+        raise ValueError(
+            "gt_boxes, gt_labels, pred_boxes, pred_labels and pred_scores "
+            f"must have the same length, got {n_images}, {len(gt_labels_list)}, "
+            f"{len(pred_boxes_list)}, {len(pred_labels_list)} and {len(pred_scores_list)}"
+        )
+
+    images: list[
+        tuple[
+            NDArray[np.floating[Any]],
+            NDArray[np.int64],
+            NDArray[np.floating[Any]],
+            NDArray[np.int64],
+            NDArray[np.float64],
+        ]
+    ] = []
+    for i in range(n_images):
+        gt_b = _normalize_boxes(gt_boxes_list[i])
+        gt_l = _normalize_labels(gt_labels_list[i], num_classes, "gt_labels")
+        pr_b = _normalize_boxes(pred_boxes_list[i])
+        pr_l = _normalize_labels(pred_labels_list[i], num_classes, "pred_labels")
+        pr_s = _normalize_scores(pred_scores_list[i])
+        if len(gt_l) != len(gt_b):
+            raise ValueError(
+                f"gt_labels[{i}] (length {len(gt_l)}) must match gt_boxes[{i}] (length {len(gt_b)})"
+            )
+        if len(pr_l) != len(pr_b) or len(pr_s) != len(pr_b):
+            raise ValueError(
+                f"pred_labels[{i}] and pred_scores[{i}] must match "
+                f"pred_boxes[{i}] (length {len(pr_b)})"
+            )
+        images.append((gt_b, gt_l, pr_b, pr_l, pr_s))
+
+    gt_total_by_class: dict[int, int] = {cls: 0 for cls in range(num_classes)}
+    for _, gt_l, _, _, _ in images:
+        counts = np.bincount(gt_l, minlength=num_classes)
+        for cls in range(num_classes):
+            gt_total_by_class[cls] += int(counts[cls])
+
+    aps_by_class: dict[int, list[float]] = {cls: [] for cls in range(num_classes)}
+    for threshold in thresholds:
+        for cls in range(num_classes):
+            if gt_total_by_class[cls] == 0:
+                continue
+            scores: list[float] = []
+            matches: list[bool] = []
+            for gt_b, gt_l, pr_b, pr_l, pr_s in images:
+                gt_idx = np.flatnonzero(gt_l == cls)
+                pr_idx = np.flatnonzero(pr_l == cls)
+                if pr_idx.size == 0:
+                    continue
+                order = pr_idx[np.argsort(-pr_s[pr_idx], kind="stable")]
+                if gt_idx.size == 0:
+                    scores.extend(float(s) for s in pr_s[order])
+                    matches.extend([False] * int(order.size))
+                    continue
+                ious = compute_iou(pr_b[order], gt_b[gt_idx])
+                matched_gt: set[int] = set()
+                for j in range(int(order.size)):
+                    row = ious[j]
+                    best = int(np.argmax(row))
+                    if row[best] >= threshold and best not in matched_gt:
+                        matched_gt.add(best)
+                        matches.append(True)
+                    else:
+                        matches.append(False)
+                    scores.append(float(pr_s[order[j]]))
+            precision, recall = compute_precision_recall_curve(
+                np.asarray(scores, dtype=np.float64),
+                np.asarray(matches, dtype=np.bool_),
+                num_positives=gt_total_by_class[cls],
+            )
+            aps_by_class[cls].append(compute_average_precision(precision, recall, method=method))
+
+    per_class_ap: dict[int, float] = {
+        cls: float(sum(aps) / len(aps)) for cls, aps in aps_by_class.items() if aps
+    }
+    if not per_class_ap:
+        return {"map": 0.0, "per_class_ap": {}, "iou_thresholds": thresholds}
+    map_value = float(sum(per_class_ap.values()) / len(per_class_ap))
+    return {"map": map_value, "per_class_ap": per_class_ap, "iou_thresholds": thresholds}
