@@ -5,6 +5,7 @@ Subcommands
 - ``cv-benchkit convert`` — convert between dataset formats
 - ``cv-benchkit validate`` — validate a COCO JSON file
 - ``cv-benchkit stats`` — print summary statistics of a COCO JSON file
+- ``cv-benchkit diff`` — compare two COCO datasets by image and category name
 - ``cv-benchkit lint`` — audit a COCO JSON file for dataset quality issues
 - ``cv-benchkit split`` — split a COCO dataset into train and validation JSON files
 """
@@ -105,6 +106,12 @@ def _build_parser() -> argparse.ArgumentParser:
         version=f"%(prog)s {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    diff_p = sub.add_parser("diff", help="Compare image names, categories and annotation counts.")
+    diff_p.add_argument("file_a", type=Path, help="Baseline COCO JSON file.")
+    diff_p.add_argument("file_b", type=Path, help="Comparison COCO JSON file.")
+    diff_p.add_argument("--json", action="store_true", help="Print the report as JSON.")
+    diff_p.add_argument("--strict", action="store_true", help="Exit with status 1 on differences.")
 
     # ── convert ──────────────────────────────────────────────────────────
     convert_p = sub.add_parser("convert", help="Convert between dataset formats.")
@@ -601,6 +608,68 @@ def _format_lint(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _category_counts(coco: COCODataset) -> Counter[str]:
+    """Count annotations by category name, including unused categories."""
+    names = {category.id: category.name for category in coco.categories}
+    counts = Counter(dict.fromkeys(names.values(), 0))
+    for ann in coco.annotations:
+        if ann.category_id not in names:
+            raise ValueError(f"Unknown category ID {ann.category_id} in annotation {ann.id}")
+        counts[names[ann.category_id]] += 1
+    return counts
+
+
+def _diff_datasets(a: COCODataset, b: COCODataset) -> dict[str, Any]:
+    """Compare image names, category names and annotation counts from A to B.
+
+    IDs are local to each dataset. Array ordering and box coordinates do not
+    affect this summary. Positive deltas mean more annotations in B.
+    """
+    images_a = {image.file_name for image in a.images}
+    images_b = {image.file_name for image in b.images}
+    counts_a, counts_b = _category_counts(a), _category_counts(b)
+    added = sorted(counts_b.keys() - counts_a.keys())
+    removed = sorted(counts_a.keys() - counts_b.keys())
+    deltas = {
+        name: {"a": counts_a[name], "b": counts_b[name], "delta": counts_b[name] - counts_a[name]}
+        for name in sorted(counts_a.keys() | counts_b.keys())
+    }
+    return {
+        "has_diff": images_a != images_b or bool(added or removed) or counts_a != counts_b,
+        "images": {
+            "total_a": len(a.images),
+            "total_b": len(b.images),
+            "added": sorted(images_b - images_a),
+            "removed": sorted(images_a - images_b),
+        },
+        "categories": {"added": added, "removed": removed, "annotation_deltas": deltas},
+    }
+
+
+def _cmd_diff(args: argparse.Namespace) -> int:
+    try:
+        report = _diff_datasets(validate_coco_file(args.file_a), validate_coco_file(args.file_b))
+    except (OSError, TypeError, ValueError) as exc:
+        print(f"Error comparing COCO files: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(report, indent=2))
+    elif not report["has_diff"]:
+        print("No differences in image names, categories or annotation counts.")
+    else:
+        images = report["images"]
+        categories = report["categories"]
+        print(f"Images: {images['total_a']} -> {images['total_b']}")
+        for label, changes in (("Images", images), ("Categories", categories)):
+            for change in ("added", "removed"):
+                if changes[change]:
+                    print(f"{label} {change}: {', '.join(changes[change])}")
+        for name, counts in categories["annotation_deltas"].items():
+            if counts["delta"]:
+                print(f"{name} annotations: {counts['a']} -> {counts['b']} ({counts['delta']:+d})")
+    return 1 if args.strict and report["has_diff"] else 0
+
+
 def _cmd_lint(args: argparse.Namespace) -> int:
     path = Path(args.file)
     if not path.exists():
@@ -788,6 +857,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_convert(args)
     if args.command == "validate":
         return _cmd_validate(args)
+    if args.command == "diff":
+        return _cmd_diff(args)
     if args.command == "stats":
         return _cmd_stats(args)
     if args.command == "lint":
