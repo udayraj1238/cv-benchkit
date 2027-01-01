@@ -59,6 +59,24 @@ def test_duplicate_detection_counts_one_tp() -> None:
     assert result_11["map"] == pytest.approx(28 / 33)
 
 
+def test_second_best_unmatched_ground_truth_still_matches() -> None:
+    # Regression test for the PR #114 review: two overlapping GT boxes of
+    # the same class. Pred 1 (0.8) overlaps already-matched GT 0 most
+    # (IoU 0.95), but unmatched GT 1 is still above threshold (IoU ~0.947),
+    # so it is a true positive and mAP is 1.0, not 0.5.
+    result = compute_map(
+        [np.array([[0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 9.0, 10.0]])],
+        [np.array([0, 0])],
+        [np.array([[0.0, 0.0, 10.0, 10.0], [0.0, 0.0, 9.5, 10.0]])],
+        [np.array([0, 0])],
+        [np.array([0.9, 0.8])],
+        num_classes=1,
+    )
+    assert result["map"] == pytest.approx(1.0)
+    assert result["per_class_ap"] == {0: 1.0}
+    assert result["iou_thresholds"] == [0.5]
+
+
 def test_multi_threshold_map_050_095() -> None:
     # The prediction overlaps the ground truth with IoU 0.81: it passes the
     # thresholds 0.50-0.80 (7 of 10) and fails 0.85-0.95, so AP is 7/10.

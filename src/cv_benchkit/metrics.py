@@ -1035,8 +1035,11 @@ def compute_map(
                 matched_gt: set[int] = set()
                 for j in range(int(order.size)):
                     row = ious[j]
-                    best = int(np.argmax(row))
-                    if row[best] >= threshold and best not in matched_gt:
+                    masked_row = np.array(row, copy=True)
+                    if matched_gt:
+                        masked_row[list(matched_gt)] = -1.0
+                    best = int(np.argmax(masked_row))
+                    if masked_row[best] >= threshold:
                         matched_gt.add(best)
                         matches.append(True)
                     else:
