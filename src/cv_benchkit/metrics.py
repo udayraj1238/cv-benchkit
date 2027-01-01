@@ -42,6 +42,22 @@ def compute_iou(
 ) -> NDArray[np.floating[Any]]:
     """Compute the pairwise Intersection-over-Union (IoU) matrix.
 
+    Illustration
+    ------------
+    ::
+
+        +-----------+
+        |  A        |
+        |    +------+-----+
+        |    |######|     |
+        +----+------+     |
+             |        B   |
+             +------------+
+
+        intersection = area(######)
+        union = area(A) + area(B) - area(intersection)
+        IoU = intersection / union
+
     Parameters
     ----------
     boxes_a : ndarray, shape ``(M, 4)``
