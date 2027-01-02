@@ -14,8 +14,11 @@ We are committed to providing a friendly, safe, and welcoming environment for al
 
 We keep a curated list of newcomer-friendly tasks labeled [`good first issue`](https://github.com/udayraj1238/cv-benchkit/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
 
-- **How to Claim an Issue:** Post a short comment on an unclaimed `good first issue` stating your plan, and wait for issue assignment before opening a PR so contributors do not duplicate work. Include `Closes #<issue-number>` (or `Fixes #<issue-number>`) in your PR description so the issue auto-closes when merged.
-- **First-Time Contributor Priority:** Issues labeled `good first issue` prioritize contributors with 0 prior merged PRs on `cv-benchkit`. Repeat contributors are welcome up to 2 merged PRs per contributor so every newcomer gets a fair shot.
+- **Ask to Be Assigned Before Coding:** Post a short comment on an unclaimed issue stating your plan, and wait for assignment before opening a PR so contributors do not duplicate work. Include `Closes #<issue-number>` (or `Fixes #<issue-number>`) in your PR description so the issue auto-closes when merged.
+- **One Active Issue at a Time:** Contributors may hold at most one assigned issue at once. Once your PR is merged, you are welcome to pick up another.
+- **Leave `good first issue` Tickets for Newcomers:** Returning contributors with 2+ merged PRs are encouraged to leave `good first issue` and small documentation tickets for first-time contributors and take on deeper bug fixes or features instead.
+- **Discuss Larger Changes First:** Outline your proposed approach and edge cases on the issue before implementing a new feature or public API change.
+- **Keep PRs Focused:** Each PR should address a single issue without unrelated edits.
 
 ---
 
