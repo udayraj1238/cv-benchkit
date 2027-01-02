@@ -44,6 +44,8 @@ class BBox(BaseModel):
         if len(v) != 4:
             msg = f"coords must have exactly 4 elements, got {len(v)}"
             raise ValueError(msg)
+        if not all(np.isfinite(value) for value in v):
+            raise ValueError("coords must contain only finite numbers")
         return v
 
     @field_validator("fmt")
@@ -64,6 +66,8 @@ class BBox(BaseModel):
         if width < 0 or height < 0:
             msg = "Box width and height must be non-negative"
             raise ValueError(msg)
+        if self.fmt == "normalized" and any(not 0 <= value <= 1 for value in self.coords):
+            raise ValueError("Normalized box coordinates must be within [0, 1]")
         return self
 
 
@@ -83,6 +87,10 @@ class COCOAnnotation(BaseModel):
         if len(v) != 4:
             msg = f"bbox must have 4 elements, got {len(v)}"
             raise ValueError(msg)
+        if not all(np.isfinite(value) for value in v):
+            raise ValueError("bbox must contain only finite numbers")
+        if v[2] < 0 or v[3] < 0:
+            raise ValueError("bbox width and height must be non-negative")
         return v
 
 
@@ -125,6 +133,32 @@ class COCODataset(BaseModel):
     images: list[COCOImage]
     annotations: list[COCOAnnotation]
     categories: list[COCOCategory]
+
+
+def _output_path(output_dir: Path, file_name: str, suffix: str) -> Path:
+    """Map an image path to an output path without allowing writes outside output_dir."""
+    relative = Path(file_name)
+    if relative.is_absolute() or relative.drive or ".." in relative.parts:
+        raise ValueError(f"image file_name must be a safe relative path: {file_name!r}")
+    root = output_dir.resolve()
+    destination = root / relative.with_suffix(suffix)
+    if not destination.resolve().is_relative_to(root):
+        raise ValueError(f"image file_name resolves outside output_dir: {file_name!r}")
+    return destination
+
+
+def _box_array(boxes: NDArray[np.floating[Any]]) -> NDArray[np.float64]:
+    """Normalize box input to finite float64 rows with exactly four coordinates."""
+    result = np.asarray(boxes, dtype=np.float64)
+    if result.ndim == 1:
+        if result.shape != (4,):
+            raise ValueError(f"Expected a box with 4 coordinates, got shape {result.shape}")
+        result = result.reshape(1, 4)
+    elif result.ndim != 2 or result.shape[1] != 4:
+        raise ValueError(f"Expected boxes with shape (N, 4), got {result.shape}")
+    if not np.isfinite(result).all():
+        raise ValueError("Box coordinates must be finite numbers")
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -191,9 +225,7 @@ def xyxy_to_xywh(
     >>> xyxy_to_xywh(inverted, sanitize=True)
     array([[10., 20., 40., 60.]])
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _box_array(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
 
@@ -238,9 +270,7 @@ def xywh_to_xyxy(boxes: NDArray[np.floating[Any]]) -> NDArray[np.floating[Any]]:
     ValueError
         If any box has negative width or height.
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _box_array(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     if np.any(boxes[:, 2] < 0) or np.any(boxes[:, 3] < 0):
@@ -278,9 +308,7 @@ def xyxy_to_cxcywh(
     ValueError
         If ``sanitize=False`` and any box has ``x_max < x_min`` or ``y_max < y_min``.
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _box_array(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
 
@@ -358,9 +386,7 @@ def cxcywh_to_xyxy(boxes: NDArray[np.floating[Any]]) -> NDArray[np.floating[Any]
         ...
     ValueError: Box width and height must be non-negative
     """
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _box_array(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     if np.any(boxes[:, 2] < 0) or np.any(boxes[:, 3] < 0):
@@ -400,9 +426,7 @@ def xyxy_to_normalized(
     if img_w <= 0 or img_h <= 0:
         msg = f"img_w and img_h must be positive integers, got img_w={img_w}, img_h={img_h}"
         raise ValueError(msg)
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _box_array(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     cxcywh = xyxy_to_cxcywh(boxes)
@@ -437,9 +461,7 @@ def normalized_to_xyxy(
     if img_w <= 0 or img_h <= 0:
         msg = f"img_w and img_h must be positive integers, got img_w={img_w}, img_h={img_h}"
         raise ValueError(msg)
-    boxes = np.asarray(boxes, dtype=np.float64)
-    if boxes.ndim == 1:
-        boxes = boxes.reshape(1, 4)
+    boxes = _box_array(boxes)
     if boxes.shape[0] == 0:
         return np.empty((0, 4), dtype=np.float64)
     denorm = boxes.copy()
@@ -492,15 +514,16 @@ def coco_to_yolo(
     if category_map is None:
         category_map = {c.id: i for i, c in enumerate(sorted(coco.categories, key=lambda c: c.id))}
 
-    {img.id: img for img in coco.images}
     anns_by_image: dict[int, list[COCOAnnotation]] = {}
     for ann in coco.annotations:
         anns_by_image.setdefault(ann.image_id, []).append(ann)
 
+    paths = [_output_path(output_dir, img.file_name, ".txt") for img in coco.images]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Multiple images map to the same YOLO label file")
     written: list[Path] = []
-    for img in coco.images:
-        stem = Path(img.file_name).stem
-        txt_path = output_dir / f"{stem}.txt"
+    for img, txt_path in zip(coco.images, paths, strict=True):
+        txt_path.parent.mkdir(parents=True, exist_ok=True)
         lines: list[str] = []
         for ann in anns_by_image.get(img.id, []):
             cls_id = category_map.get(ann.category_id, ann.category_id)
@@ -715,10 +738,12 @@ def coco_to_kitti(
     for ann in coco.annotations:
         anns_by_image.setdefault(ann.image_id, []).append(ann)
 
+    output_paths = [_output_path(output_dir, img.file_name, ".txt") for img in coco.images]
+    if len(set(output_paths)) != len(output_paths):
+        raise ValueError("Multiple images map to the same KITTI label file")
     written: list[Path] = []
-    for img in coco.images:
-        stem = Path(img.file_name).stem
-        txt_path = output_dir / f"{stem}.txt"
+    for img, txt_path in zip(coco.images, output_paths, strict=True):
+        txt_path.parent.mkdir(parents=True, exist_ok=True)
         lines: list[str] = []
         for ann in anns_by_image.get(img.id, []):
             cls_name = cat_lookup.get(ann.category_id, "DontCare")
@@ -1007,8 +1032,11 @@ def coco_to_voc(
     for ann in coco.annotations:
         anns_by_image.setdefault(ann.image_id, []).append(ann)
 
+    paths = [_output_path(output_dir, img.file_name, ".xml") for img in coco.images]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Multiple images map to the same Pascal VOC file")
     written: list[Path] = []
-    for img in coco.images:
+    for img, xml_path in zip(coco.images, paths, strict=True):
         root = ET.Element("annotation")
         ET.SubElement(root, "filename").text = img.file_name
 
@@ -1031,8 +1059,7 @@ def coco_to_voc(
         xml_str = minidom.parseString(ET.tostring(root, encoding="unicode")).toprettyxml(
             indent="  "
         )
-        stem = Path(img.file_name).stem
-        xml_path = output_dir / f"{stem}.xml"
+        xml_path.parent.mkdir(parents=True, exist_ok=True)
         xml_path.write_text(xml_str, encoding="utf-8")
         written.append(xml_path)
     return written
